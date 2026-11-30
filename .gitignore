@@ -19,3 +19,6 @@ Bilder/
 
 # Lokale Claude-Code-Einstellungen
 .claude/
+
+# Local Netlify folder
+.netlify
