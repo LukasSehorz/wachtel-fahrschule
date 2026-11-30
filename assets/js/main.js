@@ -265,47 +265,102 @@
     heroVideo.removeAttribute('autoplay');
   }
 
-  /* ---- Formulare ohne Backend (mailto) ---------------------------------- */
+  /* ---- Formulare: Versand über /api/anfrage (Resend), mailto als Ersatz ---- */
   function labelFor(form, el) {
     if (el.getAttribute('data-label')) return el.getAttribute('data-label');
     var lb = el.id ? form.querySelector('label[for="' + el.id + '"]') : null;
     if (!lb) return el.name;
-    return lb.textContent.replace(/\s+/g, ' ').replace(/\*/g, '').trim();
+    return lb.textContent.replace(/\s+/g, ' ').replace(/\*/g, '').replace(/Pflichtfeld/g, '').trim();
+  }
+
+  function sammeln(form) {
+    var felder = [];
+    Array.prototype.forEach.call(form.elements, function (el) {
+      if (!el.name || el.disabled || el.name === 'website') return;
+      if (el.type === 'submit' || el.type === 'button' || el.type === 'reset') return;
+      var wert = el.type === 'checkbox' ? (el.checked ? 'Ja' : 'Nein') : el.value.trim();
+      felder.push({ label: labelFor(form, el), wert: wert });
+    });
+    return felder;
+  }
+
+  function mailtoLink(form, felder) {
+    var istKontakt = !!form.elements.nachricht;
+    var name = istKontakt ? (form.elements.name.value || '').trim()
+      : ((form.elements.vorname ? form.elements.vorname.value : '') + ' ' + (form.elements.nachname ? form.elements.nachname.value : '')).trim();
+    var subject = istKontakt ? 'Anfrage über die Website – ' + name : (form.getAttribute('data-mailto-form') || 'Nachricht über die Website');
+    var body = felder.map(function (f) { return f.label + ': ' + f.wert; }).join('\n');
+    return 'mailto:fahrschule-wachtel@t-online.de?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
   }
 
   Array.prototype.forEach.call(document.querySelectorAll('[data-mailto-form]'), function (form) {
+    var geladen = Date.now();
+    /* Spamschutz: verstecktes Feld, das Menschen nicht sehen */
+    var falle = document.createElement('div');
+    falle.setAttribute('aria-hidden', 'true');
+    falle.style.cssText = 'position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden';
+    falle.innerHTML = '<label>Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>';
+    form.appendChild(falle);
+
+    var status = document.createElement('div');
+    status.className = 'form__status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.style.cssText = 'margin-top:16px;padding:14px 16px;border-radius:12px;display:none;line-height:1.5';
+    form.appendChild(status);
+
+    function zeige(text, gut, link) {
+      status.style.display = 'block';
+      status.style.background = gut ? '#EEF8EE' : '#FDECEE';
+      status.style.border = '1px solid ' + (gut ? '#9BCB9B' : '#E9A3AB');
+      status.textContent = text;
+      if (link) {
+        var a = document.createElement('a');
+        a.href = link; a.textContent = 'Stattdessen per E-Mail-Programm senden';
+        a.style.cssText = 'display:inline-block;margin-top:8px;font-weight:700;color:#111;text-decoration:underline';
+        status.appendChild(document.createElement('br'));
+        status.appendChild(a);
+      }
+    }
+
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      var data = new FormData(form);
-      var subject, body;
-
-      if (form.elements.nachricht) {
-        /* Kontaktformular (Name / Telefon / E-Mail / Nachricht) */
-        var name = (data.get('name') || '').toString().trim();
-        subject = 'Anfrage über die Website – ' + name;
-        body = [
-          'Name: ' + name,
-          'Telefon: ' + (data.get('telefon') || '').toString().trim(),
-          'E-Mail: ' + (data.get('email') || '').toString().trim(),
-          '',
-          (data.get('nachricht') || '').toString().trim()
-        ].join('\n');
-      } else {
-        /* Generisch: alle benannten Felder mit ihrem Label übertragen */
-        var lines = [];
-        Array.prototype.forEach.call(form.elements, function (el) {
-          if (!el.name || el.disabled) return;
-          if (el.type === 'submit' || el.type === 'button' || el.type === 'reset') return;
-          var value = el.type === 'checkbox' ? (el.checked ? 'Ja' : 'Nein') : el.value.trim();
-          lines.push(labelFor(form, el) + ': ' + value);
-        });
-        subject = form.getAttribute('data-mailto-form') || 'Nachricht über die Website';
-        body = lines.join('\n');
+      if (!form.checkValidity()) {
+        if (form.reportValidity) form.reportValidity();
+        return;
       }
+      var felder = sammeln(form);
+      var istKontakt = !!form.elements.nachricht;
+      var name = istKontakt ? form.elements.name.value
+        : (form.elements.vorname.value + ' ' + form.elements.nachname.value);
+      var knopf = form.querySelector('[type="submit"]');
+      if (knopf) knopf.disabled = true;
+      zeige('Wird gesendet …', true);
 
-      window.location.href = 'mailto:fahrschule-wachtel@t-online.de'
-        + '?subject=' + encodeURIComponent(subject)
-        + '&body=' + encodeURIComponent(body);
+      fetch('/api/anfrage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          formular: istKontakt ? 'kontakt' : 'anmeldung',
+          felder: felder,
+          email: form.elements.email ? form.elements.email.value : '',
+          name: name,
+          website: form.elements.website.value,
+          t: geladen
+        })
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok && d.ok, d: d }; });
+      }).then(function (res) {
+        if (!res.ok) throw new Error((res.d && res.d.fehler) || 'Fehler');
+        form.reset();
+        zeige(istKontakt
+          ? 'Vielen Dank! Ihre Nachricht ist bei uns angekommen. Wir melden uns so schnell wie möglich.'
+          : 'Vielen Dank! Ihre Anmeldung ist bei uns angekommen. Wir melden uns bei Ihnen.', true);
+      }).catch(function () {
+        zeige('Das Senden hat leider nicht geklappt. Bitte rufen Sie uns an (08161-7064) oder senden Sie die Angaben per E-Mail.', false, mailtoLink(form, felder));
+      }).then(function () {
+        if (knopf) knopf.disabled = false;
+      });
     });
   });
 
